@@ -16,23 +16,65 @@ interface ExcludeDomain {
 }
 
 export interface PerforgoFeatures {
+  /**
+   * @deprecated The `lcp` option is now always enabled. Manage metric tracking through the Perforgo dashboard.
+   */
   lcp?: boolean;
+
+  /**
+   * @deprecated The `inp` option is now always enabled. Manage metric tracking through the Perforgo dashboard.
+   */
   inp?: boolean;
 
   /**
-   * @deprecated Use `inp` instead
+   * @deprecated
+   * - Use `inp` instead
+   * - The `inp` & `fid` option is now always enabled. Manage metric tracking through the Perforgo dashboard.
    */
   fid?: boolean;
 
-  fcp?: boolean;
+  /**
+   * @deprecated The `ttfb` option is now always enabled. Manage metric tracking through the Perforgo dashboard.
+   */
   ttfb?: boolean;
+
+  /**
+   * @deprecated The `cls` option is now always enabled. Manage metric tracking through the Perforgo dashboard.
+   */
   cls?: boolean;
+
+  /**
+   * @deprecated The `fcp` option is no longer used. FCP is not collected by Perforgo.
+   */
+  fcp?: boolean;
+
+  /**
+   * Passing a boolean is deprecated: resource monitoring is now always enabled.
+   * Manage it through the Perforgo dashboard, or pass an object to set `sampleRate`.
+   */
   resourceMonitoring?:
     | {
+        /**
+         * @deprecated The `images` option is now always enabled. Manage metric tracking through the Perforgo dashboard.
+         */
         images?: boolean;
+
+        /**
+         * @deprecated The `excludedDomains` option is now configured through the Perforgo dashboard.
+         */
         excludedDomains?: ExcludeDomain[];
+
+        /**
+         * @description
+         * - Controls the sample rate for image collection.
+         * - Defaults to `10%`.
+         * - Prevents exhausting event quota quickly on image heavy applications.
+         */
         sampleRate?: number;
       }
+    /**
+     * @deprecated Resource monitoring is now always enabled. Manage it through the Perforgo dashboard.
+     */
     | boolean;
 }
 
@@ -68,6 +110,8 @@ type WebVitalMetricWithAdditionalData = WebVitalMetric & AdditionalWebVitalData;
 
 type ResourceMonitoringResultsToSend = Array<ResourceMonitoringResultToSend>;
 
+const DEFAULT_RESOURCE_SAMPLE_RATE = 0.1;
+
 export default class Perforgo implements PerforgoParams {
   declare appId;
   declare enabledFeatures;
@@ -78,9 +122,9 @@ export default class Perforgo implements PerforgoParams {
   timeoutId: number | null;
   requestThrottleMs: number;
   sending: boolean;
-  sentResults: ResourceMonitoringResultsToSend;
   webVitalsQueue: Set<WebVitalMetricWithAdditionalData>;
   _initialised: boolean;
+  #warnedInvalidSampleRate = false;
 
   constructor(params: PerforgoParams) {
     this.appId = params.appId;
@@ -104,8 +148,6 @@ export default class Perforgo implements PerforgoParams {
     this.requestThrottleMs = 3000;
 
     this.sending = false;
-
-    this.sentResults = [];
 
     this._initialised = false;
   }
@@ -131,71 +173,60 @@ export default class Perforgo implements PerforgoParams {
      * https://web.dev/articles/vitals-spa-faq
      *
      */
-    if (this.enabledFeatures?.lcp ?? true) {
-      onLCP((e) =>
+    onLCP((e) =>
+      this.#addToQueue(e, {
+        hostname: window?.location?.hostname,
+        page_path: window?.location?.pathname,
+      }),
+    );
+
+    onINP(
+      (e) => {
         this.#addToQueue(e, {
           hostname: window?.location?.hostname,
           page_path: window?.location?.pathname,
-        }),
-      );
-    }
-
-    if ((this.enabledFeatures?.inp || this.enabledFeatures?.fid) ?? true) {
-      onINP(
-        (e) => {
-          this.#addToQueue(e, {
-            hostname: window?.location?.hostname,
-            page_path: window?.location?.pathname,
-          });
-        },
-        { reportAllChanges: true },
-      );
-    }
-
-    if (this.enabledFeatures?.ttfb ?? true) {
-      onTTFB((e) =>
-        this.#addToQueue(e, {
-          hostname: window?.location?.hostname,
-          page_path: window?.location?.pathname,
-        }),
-      );
-    }
-
-    if (this.enabledFeatures?.cls ?? true) {
-      onCLS((e) =>
-        this.#addToQueue(e, {
-          hostname: window?.location?.hostname,
-          page_path: window?.location?.pathname,
-        }),
-      );
-    }
-
-    if (this.enabledFeatures?.resourceMonitoring ?? true) {
-      const observer = new PerformanceObserver((entries) => {
-        entries.getEntries().forEach((entry: PerformanceEntry) => {
-          if (entry.entryType === "resource") {
-            const resourceEntry = entry as PerformanceResourceTiming;
-            this.#buildResourceMonitoringPayload(resourceEntry);
-          }
         });
-      });
+      },
+      { reportAllChanges: true },
+    );
 
-      observer.observe({ type: "resource", buffered: true });
+    onTTFB((e) =>
+      this.#addToQueue(e, {
+        hostname: window?.location?.hostname,
+        page_path: window?.location?.pathname,
+      }),
+    );
 
-      const records = observer.takeRecords();
-      records.forEach((record) => {
-        if (record.entryType === "resource") {
-          const resourceEntry = record as PerformanceResourceTiming;
+    onCLS((e) =>
+      this.#addToQueue(e, {
+        hostname: window?.location?.hostname,
+        page_path: window?.location?.pathname,
+      }),
+    );
+
+    const observer = new PerformanceObserver((entries) => {
+      entries.getEntries().forEach((entry: PerformanceEntry) => {
+        if (entry.entryType === "resource") {
+          const resourceEntry = entry as PerformanceResourceTiming;
           this.#buildResourceMonitoringPayload(resourceEntry);
         }
       });
+    });
 
-      this.timeoutId = setTimeout(
-        async () =>
-          await this.#batchSendAnalytics(this.resourceMonitoringResultsToSend),
-        this.requestThrottleMs,
-      );
-    }
+    observer.observe({ type: "resource", buffered: true });
+
+    const records = observer.takeRecords();
+    records.forEach((record) => {
+      if (record.entryType === "resource") {
+        const resourceEntry = record as PerformanceResourceTiming;
+        this.#buildResourceMonitoringPayload(resourceEntry);
+      }
+    });
+
+    this.timeoutId = setTimeout(
+      async () => await this.#batchSendAnalytics(),
+      this.requestThrottleMs,
+    );
 
     // Report all available metrics whenever the page is backgrounded or unloaded.
     addEventListener("visibilitychange", () => {
@@ -209,56 +240,22 @@ export default class Perforgo implements PerforgoParams {
     return this._apiEndpoint;
   }
 
-  async #batchSendAnalytics(resultsToSend: ResourceMonitoringResultsToSend) {
-    let deduplicatedResultsToSend = [];
-    let body = null;
-
-    if (!resultsToSend.length) return;
+  async #batchSendAnalytics() {
+    if (this.sending || !this.resourceMonitoringResultsToSend.length) return;
 
     /**
-     * Remove any values in resultsToSend that have a matching perforgo_id in sentResults.
-     *
-     * These are duplicates and should not be recorded twice.
-     *
-     * Once deduplicated reset sentResults to an empty array to allow fresh set of sent results to be
-     * checked against on the next request.
+     * Take everything currently pending out of the queue. Anything captured
+     * while this request is in flight is pushed onto the (now empty) queue and
+     * picked up by the next batch, so no result is ever sent twice and the
+     * queue never grows beyond one batch window.
      */
-    deduplicatedResultsToSend = resultsToSend.filter((resultToSend) => {
-      /**
-       *
-       * If an index is found then filter it out by returning false
-       *
-       */
-      if (
-        this.sentResults.findIndex(
-          (sentResult) =>
-            sentResult.perforgo_resource_id ===
-            resultToSend.perforgo_resource_id,
-        ) >= 0
-      ) {
-        return false;
-      }
+    const batch = this.resourceMonitoringResultsToSend.splice(0);
 
-      return true;
-    });
-
-    /**
-     *
-     * If there are no results in the deduplicated results to send then there is
-     * nothing new to send, therefore do nothing.
-     *
-     */
-    if (!deduplicatedResultsToSend.length) {
-      return;
-    }
-
-    body = JSON.stringify({
+    const body = JSON.stringify({
       appId: this.appId,
       group_type: "resource",
-      data: deduplicatedResultsToSend,
+      data: batch,
     });
-
-    if (this.sending) return;
 
     this.sending = true;
 
@@ -272,12 +269,15 @@ export default class Perforgo implements PerforgoParams {
           Accept: "application/json",
         },
       });
-
-      this.sentResults.push(...deduplicatedResultsToSend);
-      this.sending = false;
     } catch (e) {
+      // Dropped rather than re-queued so memory stays bounded if ingest is unreachable.
       /* eslint-disable-next-line */
       console.log(e);
+    } finally {
+      this.sending = false;
+
+      // Results captured while the request was in flight.
+      if (this.resourceMonitoringResultsToSend.length) this.#resetTimeout();
     }
   }
 
@@ -285,8 +285,7 @@ export default class Perforgo implements PerforgoParams {
     if (this.timeoutId) clearTimeout(this.timeoutId);
 
     this.timeoutId = setTimeout(
-      async () =>
-        await this.#batchSendAnalytics(this.resourceMonitoringResultsToSend),
+      async () => await this.#batchSendAnalytics(),
       this.requestThrottleMs,
     );
   }
@@ -296,34 +295,34 @@ export default class Perforgo implements PerforgoParams {
   }
 
   #getSampleRate() {
-    if (typeof this.enabledFeatures?.resourceMonitoring === "object") {
-      return this.enabledFeatures.resourceMonitoring.sampleRate ?? 0.1;
+    const resourceMonitoring = this.enabledFeatures?.resourceMonitoring;
+
+    if (typeof resourceMonitoring !== "object") {
+      return DEFAULT_RESOURCE_SAMPLE_RATE;
     }
-    return 0.1;
-  }
 
-  #isTrackableResourceDomain(domainName: string) {
-    if (
-      this.enabledFeatures?.resourceMonitoring == null ||
-      this.enabledFeatures.resourceMonitoring === true
-    ) {
-      return true;
-    } else if (typeof this.enabledFeatures?.resourceMonitoring === "object") {
-      if (!this.enabledFeatures.resourceMonitoring?.excludedDomains?.length)
-        return true;
+    /**
+     * Accept numeric strings too (e.g. values read from env vars or runtime
+     * config), which the old `sampleRate ?? 0.1` behaviour let through.
+     */
+    const raw: unknown = resourceMonitoring.sampleRate;
+    if (raw == null || (typeof raw === "string" && raw.trim() === "")) {
+      return DEFAULT_RESOURCE_SAMPLE_RATE;
+    }
 
-      return (
-        this.enabledFeatures.resourceMonitoring?.excludedDomains.filter(
-          (excludedDomain) => {
-            if (excludedDomain.matchType === "includes") {
-              return !domainName.includes(excludedDomain.domainName);
-            } else {
-              return excludedDomain.domainName !== domainName;
-            }
-          },
-        ).length > 0
+    const sampleRate = Number(raw);
+    if (Number.isFinite(sampleRate) && sampleRate >= 0 && sampleRate <= 1) {
+      return sampleRate;
+    }
+
+    if (!this.#warnedInvalidSampleRate) {
+      this.#warnedInvalidSampleRate = true;
+      /* eslint-disable-next-line */
+      console.warn(
+        `Perforgo: invalid resourceMonitoring.sampleRate ${JSON.stringify(raw)}; expected a number between 0 and 1. Using the default of ${DEFAULT_RESOURCE_SAMPLE_RATE}.`,
       );
     }
+    return DEFAULT_RESOURCE_SAMPLE_RATE;
   }
 
   #buildResourceMonitoringPayload(entry: PerformanceResourceTiming) {
@@ -332,14 +331,14 @@ export default class Perforgo implements PerforgoParams {
     // The result was cached — do not measure
     if (entry.transferSize === 0 && entry.decodedBodySize > 0) return;
 
+    /**
+     * Perforgo currently only supports tracking image metrics.
+     *
+     * Image events are sampled client-side so high-traffic pages don't
+     * flood the ingest endpoint or exhaust the event quota.
+     */
     if (
-      this.enabledFeatures?.resourceMonitoring !== false &&
-      !(
-        typeof this.enabledFeatures?.resourceMonitoring === "object" &&
-        this.enabledFeatures.resourceMonitoring.images === false
-      ) &&
       entry.initiatorType === "img" &&
-      this.#isTrackableResourceDomain(new URL(entry.name).hostname) &&
       Math.random() < this.#getSampleRate()
     ) {
       this.resourceMonitoringResultsToSend.push({
