@@ -61,26 +61,6 @@ const perforgo = new Perforgo({
 perforgo.init()
 ```
 
-All events are sent by default but you can optionally configure which events you want to send:
-
-```
-const perforgo = new Perforgo({
-    appId: 'your-perforgo-generated-id',
-    domainName: 'your-domain.com',
-    enabledFeatures: {
-        lcp: boolean,
-        ttfb: boolean,
-        inp: boolean,
-        cls: boolean,
-        resourceMonitoring: boolean | {
-            images: boolean
-            excludedDomains: string[]
-            sampleRate: number
-        }
-    }
-})
-```
-
 ### Nuxt 3 Module
 
 We've developed a handy Nuxt module which slots Perforgo neatly into the Nuxt lifecycle.
