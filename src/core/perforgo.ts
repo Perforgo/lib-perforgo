@@ -67,7 +67,7 @@ export interface PerforgoFeatures {
         /**
          * @description
          * - Controls the sample rate for image collection.
-         * - Defaults to `10%`.
+         * - Defaults to `100%`.
          * - Prevents exhausting event quota quickly on image heavy applications.
          */
         sampleRate?: number;
@@ -110,7 +110,14 @@ type WebVitalMetricWithAdditionalData = WebVitalMetric & AdditionalWebVitalData;
 
 type ResourceMonitoringResultsToSend = Array<ResourceMonitoringResultToSend>;
 
-const DEFAULT_RESOURCE_SAMPLE_RATE = 0.1;
+const DEFAULT_RESOURCE_SAMPLE_RATE = 1;
+
+/**
+ * Only images whose transfer size is over this many bytes are sent. The
+ * Perforgo dashboard only stores and shows images above 200KB, so anything
+ * smaller would be discarded on arrival.
+ */
+const MIN_IMAGE_TRANSFER_SIZE_BYTES = 200_000;
 
 export default class Perforgo implements PerforgoParams {
   declare appId;
@@ -328,17 +335,16 @@ export default class Perforgo implements PerforgoParams {
   #buildResourceMonitoringPayload(entry: PerformanceResourceTiming) {
     this.#resetTimeout();
 
-    // The result was cached — do not measure
-    if (entry.transferSize === 0 && entry.decodedBodySize > 0) return;
-
     /**
-     * Perforgo currently only supports tracking image metrics.
+     * Perforgo currently only supports tracking image metrics, and only
+     * images large enough for the dashboard to store.
      *
-     * Image events are sampled client-side so high-traffic pages don't
-     * flood the ingest endpoint or exhaust the event quota.
+     * This also skips cached images and cross-origin images served without a
+     * Timing-Allow-Origin header, as both report a transferSize of 0.
      */
     if (
       entry.initiatorType === "img" &&
+      entry.transferSize > MIN_IMAGE_TRANSFER_SIZE_BYTES &&
       Math.random() < this.#getSampleRate()
     ) {
       this.resourceMonitoringResultsToSend.push({

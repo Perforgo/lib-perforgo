@@ -112,17 +112,9 @@ export default function RootLayout({ children }) {
 
 ## Resource monitoring sample rate
 
-When `resourceMonitoring` is enabled (either as `true` or as an object), image events are sampled at **10% by default** (`sampleRate: 0.1`). This prevents millions of image events from being recorded on high-traffic pages and quickly consuming your Perforgo event quota while still providing a representative indication of resource performance.
+Only images with a transfer size over **200KB** are recorded, as these are the images the Perforgo dashboard stores and shows. Cached images, and cross-origin images served without a `Timing-Allow-Origin` header, report a transfer size of 0 and are not recorded.
 
-You can increase the sample rate up to `1` (100%) using the object syntax:
-
-```
-resourceMonitoring: {
-    sampleRate: 1 // record every image event
-}
-```
-
-Or reduce it further for very high-traffic sites:
+Qualifying images are recorded at a **100% sample rate by default** (`sampleRate: 1`). On very high-traffic sites you can reduce this to save event quota:
 
 ```
 resourceMonitoring: {
@@ -159,11 +151,11 @@ All features are enabled by default. Set any to `false` to disable.
 
 Passed as an object to `resourceMonitoring` for fine-grained control.
 
-| Option            | Type              | Default | Description                                               |
-| ----------------- | ----------------- | ------- | --------------------------------------------------------- |
-| `images`          | `boolean`         | `true`  | Track image resource timing events                        |
-| `sampleRate`      | `number`          | `0.1`   | Fraction of image events to record (0–1). Defaults to 10% |
-| `excludedDomains` | `ExcludeDomain[]` | `[]`    | Domains to exclude from resource monitoring               |
+| Option            | Type              | Default | Description                                                           |
+| ----------------- | ----------------- | ------- | --------------------------------------------------------------------- |
+| `images`          | `boolean`         | `true`  | Track image resource timing events                                    |
+| `sampleRate`      | `number`          | `1`     | Fraction of image events over 200KB to record (0–1). Defaults to 100% |
+| `excludedDomains` | `ExcludeDomain[]` | `[]`    | Domains to exclude from resource monitoring                           |
 
 ### `ExcludeDomain`
 
